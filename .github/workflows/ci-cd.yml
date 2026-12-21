@@ -1,0 +1,122 @@
+name: Conservas Artesanais CI/CD — Quality Gate, Prisma Migrate & Vercel Deploy
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: "22"
+
+jobs:
+  quality-and-security:
+    name: "1. Quality, Coverage & Security Gate"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ env.NODE_VERSION }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: "npm"
+
+      - name: Install dependencies deterministically
+        run: npm ci
+
+      - name: Validate Prisma Schema & Generate Client
+        env:
+          DATABASE_URL: "postgresql://ci:ci@localhost:5432/ci_validation?schema=public"
+          DIRECT_URL: "postgresql://ci:ci@localhost:5432/ci_validation?schema=public"
+        run: |
+          npx prisma validate
+          npx prisma generate
+
+      - name: Run TypeScript AST / Typecheck
+        run: npm run typecheck
+
+      - name: Run Strict ESLint
+        run: npm run lint
+
+      - name: Run Environment Secret Sanity Check
+        run: npm run check:env
+
+      - name: Run Unit & Integration Tests with Coverage Gate
+        run: npm run test:coverage
+
+      - name: Audit Production Dependencies (High/Critical CVEs)
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Build Production Next.js Bundle
+        env:
+          DATABASE_URL: "postgresql://ci:ci@localhost:5432/ci_validation?schema=public"
+          DIRECT_URL: "postgresql://ci:ci@localhost:5432/ci_validation?schema=public"
+          ADMIN_SESSION_SECRET: "ci-build-only-ephemeral-secret-not-used-in-prod-32chars"
+        run: npm run build
+
+  migrate-and-deploy-production:
+    name: "2. Prisma Migrate Deploy, Admin Seed & Vercel Production"
+    needs: quality-and-security
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment:
+      name: Production
+    env:
+      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ env.NODE_VERSION }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: "npm"
+
+      - name: Install dependencies deterministically
+        run: npm ci
+
+      - name: Install Vercel CLI
+        run: npm install --global vercel@latest
+
+      - name: Pull Vercel Environment Information (Production)
+        run: vercel pull --yes --environment=production --token=${{ secrets.VERCEL_TOKEN }}
+
+      - name: Validate Production Environment Secrets
+        run: |
+          set -a
+          source .vercel/.env.production.local
+          set +a
+          NODE_ENV=production npm run check:env
+
+      - name: Run Prisma Migrate Deploy (Neon Production)
+        run: |
+          set -a
+          source .vercel/.env.production.local
+          set +a
+          npx prisma migrate deploy
+
+      - name: Seed / Verify Initial Super-Admin Account
+        run: |
+          set -a
+          source .vercel/.env.production.local
+          set +a
+          npm run db:seed:admin
+
+      - name: Build Project Artifacts for Vercel
+        run: vercel build --prod --token=${{ secrets.VERCEL_TOKEN }}
+
+      - name: Deploy Prebuilt Bundle to Vercel Production
+        run: vercel deploy --prebuilt --prod --token=${{ secrets.VERCEL_TOKEN }}

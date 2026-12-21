@@ -1,0 +1,154 @@
+generator client {
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "debian-openssl-3.0.x", "rhel-openssl-3.0.x"]
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum OrderStatus {
+  AWAITING_SHIPPING
+  READY_FOR_PAYMENT
+  PENDING_PAYMENT
+  PAID
+  CANCELLED
+  EXPIRED
+}
+
+model AdminUser {
+  id             String         @id @default(cuid())
+  email          String         @unique
+  name           String?
+  passwordHash   String
+  active         Boolean        @default(true)
+  isSuperAdmin   Boolean        @default(false)
+  sessionVersion Int            @default(1)
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+  otpCodes       AdminOtpCode[]
+}
+
+model AdminOtpCode {
+  id             String    @id @default(cuid())
+  adminUserId    String
+  challengeToken String    @unique
+  codeHash       String
+  attempts       Int       @default(0)
+  expiresAt      DateTime
+  usedAt         DateTime?
+  createdAt      DateTime  @default(now())
+
+  adminUser AdminUser @relation(fields: [adminUserId], references: [id], onDelete: Cascade)
+
+  @@index([adminUserId, createdAt(sort: Desc)])
+}
+
+model Ingredient {
+  id        String              @id @default(cuid())
+  name      String              @unique
+  slug      String              @unique
+  products  ProductIngredient[]
+  createdAt DateTime            @default(now())
+}
+
+model Product {
+  id              String              @id @default(cuid())
+  name            String
+  slug            String              @unique
+  description     String              @db.Text
+  shelfLifeDays   Int
+  batchNumber     String
+  weightGrams     Int                 @default(350)
+  packageLengthCm Int?
+  packageWidthCm  Int?
+  packageHeightCm Int?
+  priceCents      Int
+  stock           Int                 @default(0)
+  imageUrl        String
+  active          Boolean             @default(true)
+  ingredients     ProductIngredient[]
+  orderItems      OrderItem[]
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+
+  @@index([active, createdAt(sort: Desc)])
+}
+
+model ProductIngredient {
+  productId    String
+  ingredientId String
+
+  product    Product    @relation(fields: [productId], references: [id], onDelete: Cascade)
+  ingredient Ingredient @relation(fields: [ingredientId], references: [id], onDelete: Cascade)
+
+  @@id([productId, ingredientId])
+  @@index([ingredientId])
+}
+
+model ShippingRate {
+  id         String   @id @default(cuid())
+  uf         String   @unique
+  label      String
+  priceCents Int
+  active     Boolean  @default(true)
+  updatedAt  DateTime @updatedAt
+}
+
+model Order {
+  id                   String      @id @default(cuid())
+  accessToken          String      @unique
+  status               OrderStatus @default(AWAITING_SHIPPING)
+  customerName         String
+  customerEmail        String
+  customerWhatsapp     String
+  shippingCep          String
+  shippingAddress      String
+  shippingNeighborhood String
+  shippingCity         String
+  shippingUf           String
+  subtotalCents        Int
+  shippingCents        Int?
+  shippingCarrier      String?
+  shippingService      String?
+  shippingDeliveryDays Int?
+  totalCents           Int?
+  provider             String      @default("MERCADO_PAGO")
+  providerPaymentId    String?     @unique
+  idempotencyKey       String?     @unique
+  qrCode               String?     @db.Text
+  qrCodeBase64         String?     @db.Text
+  ticketUrl            String?
+  pixExpiresAt         DateTime?
+  paidAt               DateTime?
+  items                OrderItem[]
+  createdAt            DateTime    @default(now())
+  updatedAt            DateTime    @updatedAt
+
+  @@index([status, createdAt(sort: Desc)])
+  @@index([customerEmail, status, paidAt(sort: Desc)])
+}
+
+model OrderItem {
+  id             String @id @default(cuid())
+  orderId        String
+  productId      String
+  productName    String
+  unitPriceCents Int
+  quantity       Int
+
+  order   Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@index([orderId])
+}
+
+model SystemSetting {
+  id                    String   @id @default("global")
+  shippingOriginCep     String   @default("12940972")
+  shippingOriginAddress String   @default("R. João Pires, 39 - Centro, Atibaia - SP, 12940-972")
+  contactEmail          String   @default("contato@conservasartesanais.com.br")
+  updatedAt             DateTime @updatedAt
+}
